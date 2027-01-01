@@ -1,0 +1,34 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install ALSA dev headers (Linux audio backend)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - name: Check that the tag matches Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Run tests
+        run: cargo test --locked
+      - name: Build release binaries
+        run: cargo build --release --locked
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="musicbox-$GITHUB_REF_NAME-x86_64-linux"
+          mkdir "$name"
+          cp target/release/{rclip,musicbox-tui,rust-cli-player} README.md "$name"
+          tar czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          gh release create "$GITHUB_REF_NAME" "$name.tar.gz" "$name.tar.gz.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
