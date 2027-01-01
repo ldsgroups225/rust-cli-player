@@ -1,6 +1,6 @@
 //! Persisted settings: a plain `key=value` file behind a `ConfigStore` seam.
 
-use crate::{eq::DecodedPreset, i18n::Lang, playback::Repeat};
+use crate::{eq::DecodedPreset, i18n::Lang, playback::Repeat, youtube};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -51,6 +51,8 @@ pub struct Config {
     pub theme: ThemeMode,
     pub favorites: Vec<PathBuf>,
     pub history: Vec<PathBuf>,
+    /// YouTube tracks of the library, in the order they were added: path and title.
+    pub youtube: Vec<(PathBuf, String)>,
     pub last_track: Option<PathBuf>,
     pub last_position_ms: u64,
     pub eq_preset: Option<String>,
@@ -71,6 +73,7 @@ impl Default for Config {
             theme: ThemeMode::Auto,
             favorites: vec![],
             history: vec![],
+            youtube: vec![],
             last_track: None,
             last_position_ms: 0,
             eq_preset: None,
@@ -106,6 +109,12 @@ impl Config {
                 "theme" => c.theme = ThemeMode::from_key(v),
                 "fav" if !v.is_empty() => c.favorites.push(PathBuf::from(v)),
                 "hist" if !v.is_empty() => c.history.push(PathBuf::from(v)),
+                "yt" => {
+                    let (id, title) = v.split_once('|').unwrap_or((v, v));
+                    if let Some(path) = youtube::track_path(id) {
+                        c.youtube.push((path, title.to_string()));
+                    }
+                }
                 "last_track" if !v.is_empty() => c.last_track = Some(PathBuf::from(v)),
                 "last_position_ms" => c.last_position_ms = v.parse().unwrap_or(0),
                 "eq_preset" if !v.is_empty() && !v.eq_ignore_ascii_case("off") => {
@@ -170,6 +179,11 @@ impl Config {
         for h in self.history.iter().take(HISTORY_LIMIT) {
             s.push_str(&format!("hist={}\n", h.display()));
         }
+        for (path, title) in &self.youtube {
+            if let Some(id) = youtube::track_id(path) {
+                s.push_str(&format!("yt={id}|{title}\n"));
+            }
+        }
         if let Some(track) = &self.last_track {
             s.push_str(&format!("last_track={}\n", track.display()));
             if self.last_position_ms > 0 {
@@ -212,7 +226,9 @@ impl ConfigStore for FileConfigStore {
             .unwrap_or_default();
         // A remembered folder or track that no longer exists is forgotten.
         c.dir = c.dir.filter(|p| Path::is_dir(p));
-        c.last_track = c.last_track.filter(|p| Path::is_file(p));
+        c.last_track = c
+            .last_track
+            .filter(|p| youtube::track_id(p).is_some() || Path::is_file(p));
         if c.last_track.is_none() {
             c.last_position_ms = 0;
         }
@@ -276,6 +292,10 @@ mod tests {
             theme: ThemeMode::Light,
             favorites: vec![PathBuf::from("/music/b.mp3"), PathBuf::from("/music/a.mp3")],
             history: vec![PathBuf::from("/music/c.mp3")],
+            youtube: vec![(
+                youtube::track_path("dQw4w9WgXcQ").unwrap(),
+                "A = B | C".into(),
+            )],
             last_track: Some(PathBuf::from("/music/b.mp3")),
             last_position_ms: 102_500,
             eq_preset: Some("Bass".into()),
@@ -306,6 +326,13 @@ mod tests {
         assert_eq!(c.volume, 1.0);
         assert!(!c.shuffle);
         assert_eq!(c.lang, Lang::En);
+    }
+
+    #[test]
+    fn a_youtube_line_with_a_bad_id_is_dropped() {
+        let c = Config::parse("yt=../../etc|x\nyt=dQw4w9WgXcQ|ok\n");
+        assert_eq!(c.youtube.len(), 1);
+        assert_eq!(c.youtube[0].1, "ok");
     }
 
     #[test]
@@ -451,6 +478,20 @@ mod tests {
         ));
         assert_eq!(orphan.eq_preset, None);
         assert_eq!(orphan.eq_preset_data, None);
+    }
+
+    #[test]
+    fn file_store_remembers_a_youtube_last_track() {
+        let dir = temp_dir("yt-last");
+        let store = FileConfigStore::at(dir.join("config"));
+        let cfg = Config {
+            last_track: youtube::track_path("dQw4w9WgXcQ"),
+            last_position_ms: 5_000,
+            ..Config::default()
+        };
+        store.save(&cfg);
+        assert_eq!(store.load(), cfg);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

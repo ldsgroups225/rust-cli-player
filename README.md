@@ -39,6 +39,8 @@
   - Click/double-click tracks, scrub the progress/volume bars, scroll cleanly with non-wrapping wheel + proportional scrollbars, star favorites (`★`), browse folders interactively, or trigger actions via the `/` **Command palette**.
 - **🎧 Wide Format Support & Accurate Long-Track Durations**
   - Plays `MP3`, `FLAC`, `M4A`, `AAC`, `WAV`, `OGG`, `OPUS`, and `MP4` (`mvhd` v0/v1 parsing fixes durations for `> 1h` mixes).
+- **▶ YouTube Tracks in Your Library (`src/youtube.rs`)**
+  - Press `y` and search, or type `/youtube some words`, and `Enter` adds the result to the **Library** and streams it—live broadcasts included—with seek, resume, **Favorites**, shuffle, and EQ working as for files. Needs `yt-dlp` and `ffmpeg`.
 - **🌍 Multi-Language UI**: English (`en`), Français (`fr`), Español (`es`), and 中文 (`zh`).
 
 ---
@@ -52,6 +54,8 @@
   ```bash
   sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
   ```
+
+- **YouTube tracks (optional)**: [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and `ffmpeg` in `PATH`. Keep `yt-dlp` up to date (`yt-dlp -U`): YouTube changes often.
 
 ### Build & Install Globally
 
@@ -105,7 +109,7 @@ MUSICBOX_DEBUG_LOG=/tmp/musicbox.log musicbox-tui
 
 | Input | Action |
 |---|---|
-| `/` or click search bar | Filter **Library** or run slash commands (`/settings`, `/favorites`, `/history`, `/folder`, `/help`) |
+| `/` or click search bar | Filter **Library** or run slash commands (`/settings`, `/favorites`, `/history`, `/folder`, `/youtube`, `/help`) |
 | `Enter` / Double-click | Play selected **Track** |
 | `Space` / Click `⏸` | Pause or resume playback |
 | `n` / `p` | Next track / Previous (**Skip-back stack**; `p` restarts track after 3s) |
@@ -116,6 +120,7 @@ MUSICBOX_DEBUG_LOG=/tmp/musicbox.log musicbox-tui
 | `e` / `P` | Cycle active EQ preset / Open `Presets EQ` live-preview browser |
 | `L` / `[` `]` | Toggle post-EQ limiter / Adjust preamp (`-1 dB` / `+1 dB`) |
 | `1`–`4` / `o` | Switch view (**Library**, **Favorites**, **Play history**, **Settings**) / Choose music folder |
+| `y` / `x` | Search YouTube and add a **Track** / Remove the selected YouTube **Track** (files are never removed) |
 | Mouse wheel | Smooth non-wrapping scroll inside lists & modals |
 | `?` / `Esc` / `q` | Toggle help overlay / Back or clear filter / Quit (saving session) |
 
@@ -132,11 +137,14 @@ src/
 ├── lib.rs             # App state, event loop, keyboard/mouse dispatch, integration tests
 ├── ui/
 │   ├── mod.rs         # Adaptive 3-pane TUI layout, views, dock, settings, picker
+│   ├── youtube.rs     # YouTube search window
 │   └── eq.rs          # 10-column spectrum/EQ panel & live-preview Presets EQ browser
 ├── eq/                # Multi-band biquad DSP (parallel + series stages), limiter, PaP1/JSON/SQLite importers
 ├── eq_browser.rs      # Embedded & user EQ preset discovery + active preset preselection
 ├── playback.rs        # Playback policy, Fisher-Yates shuffle bag, Repeat modes, Skip-back stack
 ├── audio.rs           # `AudioBackend` seam, `rodio` adapter, seamless paused startup restore
+├── youtube.rs         # YouTube search & streaming through `yt-dlp` + `ffmpeg`
+├── youtube_browser.rs # YouTube search window state
 ├── library.rs         # Folder scanner, Library/Favorites/Play history views, search filtering
 ├── config.rs          # Atomic `ConfigStore` persistence (track, position, EQ preset data, preferences)
 ├── hitmap.rs          # Frame-accurate mouse hit-testing
@@ -162,6 +170,8 @@ git config --local core.hooksPath .githooks
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --locked
+# Optional: YouTube for real (network, yt-dlp, ffmpeg)
+cargo test --locked -- --ignored real_youtube
 cargo build --release --locked
 ```
 

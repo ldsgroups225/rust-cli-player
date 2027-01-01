@@ -1,6 +1,7 @@
 //! The audio seam: everything `PlaybackController` needs from a sound device.
 
 use crate::eq::{DecodedPreset, EqPreset, EqSource, Equalizer, SharedEqualizer};
+use crate::youtube;
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 use std::{
     fs::File,
@@ -34,6 +35,18 @@ pub trait AudioBackend {
     fn seek(&mut self, to: Duration);
     /// True once the loaded track has played to its end.
     fn is_finished(&self) -> bool;
+    /// The loaded track's length when `load` couldn't tell yet (a stream).
+    fn late_total(&self) -> Option<Duration> {
+        None
+    }
+    /// The loaded track is waiting for data.
+    fn is_loading(&self) -> bool {
+        false
+    }
+    /// Why the finished track ended early, for failures that come after `load`.
+    fn late_error(&self) -> Option<String> {
+        None
+    }
     fn set_volume(&mut self, volume: f32);
     /// Select the equalizer preset (`None` = off). Applies to the current
     /// track and to every later one. Backends without an equalizer ignore it.
@@ -138,6 +151,8 @@ pub struct RodioAdapter {
     eq_limiter: bool,
     /// Equalizer of the track being played (rate/channels are per track).
     eq: Option<SharedEqualizer>,
+    /// The track being played, when it is a YouTube one.
+    stream: Option<youtube::Stream>,
 }
 
 impl RodioAdapter {
@@ -164,6 +179,7 @@ impl RodioAdapter {
             eq_headroom_override_db: None,
             eq_limiter: false,
             eq: None,
+            stream: None,
         })
     }
 
@@ -205,12 +221,36 @@ impl RodioAdapter {
         paused: bool,
         position: Duration,
     ) -> Result<Option<Duration>, String> {
+        if youtube::track_id(path).is_some() {
+            self.play_stream(youtube::Stream::open(path, position), paused);
+            return Ok(None);
+        }
         // `Decoder::try_from(File)` (not `BufReader`) lets rodio read the byte
         // length, which is what makes seeking and full-length playback work.
         let source = File::open(path)
             .map_err(|e| e.to_string())
             .and_then(|f| Decoder::try_from(f).map_err(|e| e.to_string()))?;
         let total = mp4_mvhd_duration(path).or_else(|| source.total_duration());
+        self.stream = None;
+        self.play_source(source, paused);
+        let target = clamp_restore_position(position, total);
+        if !target.is_zero() {
+            let _ = self.player.try_seek(target);
+        }
+        Ok(total)
+    }
+
+    fn play_stream(
+        &mut self,
+        (stream, source): (youtube::Stream, youtube::StreamSource),
+        paused: bool,
+    ) {
+        self.stream = Some(stream);
+        self.play_source(source, paused);
+    }
+
+    /// Replace what is playing with `source`, through the equalizer.
+    fn play_source<S: Source + Send + 'static>(&mut self, source: S, paused: bool) {
         let eq = Arc::new(Mutex::new(Equalizer::new(
             source.sample_rate().get() as i32,
             usize::from(source.channels().get()),
@@ -223,11 +263,6 @@ impl RodioAdapter {
             self.player.pause();
         }
         self.player.append(EqSource::new(source, eq));
-        let target = clamp_restore_position(position, total);
-        if !target.is_zero() {
-            let _ = self.player.try_seek(target);
-        }
-        Ok(total)
     }
 }
 
@@ -241,6 +276,7 @@ impl AudioBackend for RodioAdapter {
     }
 
     fn stop(&mut self) {
+        self.stream = None;
         self.fresh_player();
     }
 
@@ -257,15 +293,39 @@ impl AudioBackend for RodioAdapter {
     }
 
     fn position(&self) -> Duration {
-        self.player.get_pos()
+        match &self.stream {
+            Some(s) => s.position(),
+            None => self.player.get_pos(),
+        }
     }
 
     fn seek(&mut self, to: Duration) {
-        let _ = self.player.try_seek(to);
+        match &self.stream {
+            Some(s) if s.is_live() => {}
+            Some(s) => {
+                let reopened = s.reopen(clamp_restore_position(to, s.total()));
+                self.play_stream(reopened, self.player.is_paused());
+            }
+            None => {
+                let _ = self.player.try_seek(to);
+            }
+        }
     }
 
     fn is_finished(&self) -> bool {
         self.player.empty()
+    }
+
+    fn late_total(&self) -> Option<Duration> {
+        self.stream.as_ref()?.total()
+    }
+
+    fn is_loading(&self) -> bool {
+        self.stream.as_ref().is_some_and(|s| s.is_loading())
+    }
+
+    fn late_error(&self) -> Option<String> {
+        self.stream.as_ref()?.error()
     }
 
     fn set_volume(&mut self, volume: f32) {
@@ -338,6 +398,8 @@ pub mod fake {
         pub total: Option<Duration>,
         /// Paths whose `load` fails.
         pub broken: Vec<PathBuf>,
+        pub late_total: Option<Duration>,
+        pub late_error: Option<String>,
     }
 
     impl AudioBackend for FakeAudio {
@@ -373,6 +435,12 @@ pub mod fake {
         }
         fn is_finished(&self) -> bool {
             self.finished
+        }
+        fn late_total(&self) -> Option<Duration> {
+            self.late_total
+        }
+        fn late_error(&self) -> Option<String> {
+            self.late_error.clone()
         }
         fn set_volume(&mut self, volume: f32) {
             self.volume = volume;

@@ -27,12 +27,14 @@ mod playback;
 mod settings;
 mod theme;
 mod ui;
+mod youtube;
+mod youtube_browser;
 use audio::{AudioBackend, RodioAdapter};
 use config::{Config, ConfigStore, FileConfigStore, MemoryConfigStore, ThemeMode};
 use eq_browser::EqPresetBrowser;
 use hitmap::{Click, HitMap, HitTarget};
 use i18n::{Lang, Strings};
-use library::{scan, LibraryView, View};
+use library::{scan, LibraryView, Song, View};
 use palette::{Cmd, CommandPalette};
 use picker::{Picker, PickerOutcome};
 use playback::{Playback, Step};
@@ -42,6 +44,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use theme::Theme;
+use youtube_browser::YoutubeBrowser;
 
 const TEAL: Color = Theme::DARK.teal;
 const AMBER: Color = Theme::DARK.amber;
@@ -158,6 +161,7 @@ struct App {
     picker: Option<Picker>,
     eq_browser: Option<EqPresetBrowser>,
     eq_snapshot: Option<EqSnapshot>,
+    youtube: Option<YoutubeBrowser>,
     /// Click regions of the last rendered frame.
     hits: HitMap,
     last_click: Option<(Instant, usize)>,
@@ -219,6 +223,7 @@ impl App {
             picker: None,
             eq_browser: None,
             eq_snapshot: None,
+            youtube: None,
             hits: HitMap::default(),
             last_click: None,
             eq_preset: saved_eq_preset,
@@ -227,6 +232,9 @@ impl App {
             eq_headroom_db: cfg.eq_headroom_db,
             eq_limiter: cfg.eq_limiter,
         };
+        let youtube = cfg.youtube.into_iter();
+        app.lib
+            .load(youtube.map(|(p, t)| Song::youtube(p, t)).collect());
         app.apply_active_eq();
         if app.eq_preamp_db != 0.0 {
             app.pb.set_eq_preamp_db(Some(app.eq_preamp_db));
@@ -271,6 +279,13 @@ impl App {
             theme: self.theme_mode,
             favorites: self.lib.favorites.iter().cloned().collect(),
             history: self.lib.history.clone(),
+            youtube: self
+                .lib
+                .songs
+                .iter()
+                .filter(|s| s.is_youtube())
+                .map(|s| (s.path.clone(), s.title.clone()))
+                .collect(),
             last_track,
             last_position_ms,
             eq_preset,
@@ -368,7 +383,7 @@ impl App {
     }
 
     fn run_command(&mut self, cmd: Cmd) {
-        self.query.clear();
+        let typed = std::mem::take(&mut self.query);
         self.focus = Focus::Main;
         match cmd {
             Cmd::Settings => self.set_view(View::Settings),
@@ -376,6 +391,13 @@ impl App {
             Cmd::History => self.set_view(View::History),
             Cmd::Library | Cmd::Clear => self.set_view(View::Library),
             Cmd::Folder => self.open_picker(),
+            Cmd::Youtube => {
+                let mut browser = YoutubeBrowser::default();
+                browser.query = palette::youtube_terms(&typed).unwrap_or_default().into();
+                self.youtube = Some(browser);
+                // Searches at once when words came with the command.
+                self.submit_youtube();
+            }
             Cmd::Help => self.show_help = true,
         }
     }
@@ -569,6 +591,67 @@ impl App {
         }
     }
 
+    /// Enter in the YouTube window: search, or add the highlighted result and play it.
+    fn submit_youtube(&mut self) {
+        let Some(found) = self.youtube.as_mut().and_then(YoutubeBrowser::submit) else {
+            return;
+        };
+        self.youtube = None;
+        let id = self.lib.add_youtube(found.path, found.title);
+        self.query.clear();
+        self.set_view(View::Library);
+        let lib = &self.lib;
+        let step = self.pb.start(id, &|i| lib.path_of(i));
+        self.apply_step(step);
+    }
+
+    fn youtube_key(&mut self, code: KeyCode) {
+        let Some(b) = self.youtube.as_mut() else {
+            return;
+        };
+        match code {
+            KeyCode::Esc => self.youtube = None,
+            KeyCode::Enter => self.submit_youtube(),
+            KeyCode::Down => b.move_sel(1),
+            KeyCode::Up => b.move_sel(-1),
+            KeyCode::Backspace => {
+                b.query.pop();
+            }
+            KeyCode::Char(c) => b.query.push(c),
+            _ => {}
+        }
+    }
+
+    fn youtube_mouse(&mut self, m: MouseEvent) {
+        let Some(b) = self.youtube.as_mut() else {
+            return;
+        };
+        let (len, list_h) = (b.results.len(), self.hits.youtube_list.height as usize);
+        match m.kind {
+            MouseEventKind::ScrollUp => scroll_list(&mut b.state, len, list_h, -1),
+            MouseEventKind::ScrollDown => scroll_list(&mut b.state, len, list_h, 1),
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let Some(target) = self.hits.hit_test(m.column, m.row) {
+                    self.on_hit(target);
+                } else if !hitmap::contains(self.hits.youtube_modal, m.column, m.row) {
+                    self.youtube = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Take the highlighted YouTube track out of the library (files are left alone).
+    fn remove_selected_youtube(&mut self) {
+        let Some(id) = self.lib.selected_id() else {
+            return;
+        };
+        if self.lib.remove_youtube(id, &self.query) {
+            self.pb.forget(id);
+            self.save_config();
+        }
+    }
+
     fn cycle_equalizer(&mut self) {
         let total = eq::PRESETS.len() + usize::from(self.custom_eq.is_some());
         self.eq_preset = match self.eq_preset {
@@ -603,6 +686,9 @@ impl App {
     }
 
     fn tick(&mut self) {
+        if let Some(b) = self.youtube.as_mut() {
+            b.poll();
+        }
         let lib = &self.lib;
         if let Some(step) = self.pb.tick(&lib.visible, &|i| lib.path_of(i)) {
             self.apply_step(step);
@@ -688,6 +774,7 @@ impl App {
                 self.set_view(View::Settings);
             }
             Click::NavFolder => self.open_picker(),
+            Click::NavYoutube => self.run_command(Cmd::Youtube),
             Click::HelpKey => self.show_help = !self.show_help,
             Click::QuitKey => self.quit = true,
             Click::BackToLibrary => self.set_view(View::Library),
@@ -734,6 +821,14 @@ impl App {
                 }
                 self.confirm_selected_eq();
             }
+            HitTarget::YoutubeRow(pos) => {
+                if let Some(b) = self.youtube.as_mut().filter(|b| pos < b.results.len()) {
+                    b.state.select(Some(pos));
+                    // The click is on this result, whatever was typed since.
+                    b.restore_query();
+                    self.submit_youtube();
+                }
+            }
         }
     }
 
@@ -744,6 +839,10 @@ impl App {
         }
         if self.eq_browser.is_some() {
             self.eq_browser_mouse(m);
+            return;
+        }
+        if self.youtube.is_some() {
+            self.youtube_mouse(m);
             return;
         }
         if self.show_help {
@@ -951,6 +1050,10 @@ impl App {
             self.eq_browser_key(code);
             return;
         }
+        if self.youtube.is_some() {
+            self.youtube_key(code);
+            return;
+        }
         if self.show_help {
             self.show_help = false;
             return;
@@ -1049,6 +1152,8 @@ impl App {
             KeyCode::Char('?') => self.show_help = true,
             KeyCode::Char('f') => self.do_click(Click::FavoriteKey),
             KeyCode::Char('o') => self.open_picker(),
+            KeyCode::Char('y') => self.run_command(Cmd::Youtube),
+            KeyCode::Char('x') | KeyCode::Delete => self.remove_selected_youtube(),
             KeyCode::Char('r') => {
                 self.pb.repeat = self.pb.repeat.next();
                 self.save_config();
@@ -1229,6 +1334,55 @@ mod tests {
         let (x, y) = button_center(&app, Click::StarCurrent);
         click(&mut app, x, y);
         assert_eq!(app.lib.favorites.len(), 1, "star button");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_youtube_result_is_added_played_saved_and_removed() {
+        use youtube_browser::tests::{answered, found};
+        let (mut app, dir) = app_with_tracks("youtube");
+        app.on_key(KeyCode::Char('y'), KeyModifiers::NONE);
+        assert!(app.youtube.is_some(), "y opens the window");
+        // Letters are typed in the window instead of driving the player.
+        app.on_key(KeyCode::Char('q'), KeyModifiers::NONE);
+        assert!(!app.quit);
+
+        let rows = vec![
+            found("aaaaaaaaaaa", "First"),
+            found("bbbbbbbbbbb", "Second"),
+        ];
+        app.youtube = Some(answered("q", Ok(rows)));
+        draw(&mut app);
+        let list = app.hits.youtube_list;
+        click(&mut app, list.x + 3, list.y + 1);
+        assert!(app.youtube.is_none(), "a click on a result closes it");
+        assert_eq!(app.pb.current(), Some(3));
+        assert_eq!(app.lib.songs[3].title, "Second");
+
+        // It is back after a restart, and stays when another folder is opened.
+        let saved = app.store.load();
+        let id = youtube::track_path("bbbbbbbbbbb").unwrap();
+        assert_eq!(saved.youtube, vec![(id.clone(), "Second".to_string())]);
+        let mut again = App::new(
+            Some(dir.clone()),
+            saved,
+            Box::new(FakeAudio::default()),
+            Box::new(MemoryConfigStore::new(Config::default())),
+        );
+        assert_eq!(again.lib.path_of(3), id);
+        assert_eq!(again.pb.current(), Some(3), "resumed, paused");
+        assert!(again.pb.is_paused());
+        again.load_dir(dir.clone());
+        assert_eq!(again.lib.songs.len(), 4);
+
+        // x removes the YouTube track, and never a file.
+        again.lib.select_track(0);
+        again.on_key(KeyCode::Char('x'), KeyModifiers::NONE);
+        assert_eq!(again.lib.songs.len(), 4);
+        again.lib.select_track(3);
+        again.on_key(KeyCode::Char('x'), KeyModifiers::NONE);
+        assert_eq!(again.lib.songs.len(), 3);
+        assert!(again.store.load().youtube.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

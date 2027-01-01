@@ -1,6 +1,7 @@
 //! Terminal UI layout and panel rendering.
 
 mod eq;
+mod youtube;
 
 use crate::{
     hitmap::{Click, HitMap},
@@ -137,6 +138,9 @@ impl App {
         if self.eq_browser.is_some() {
             self.draw_eq_browser(f, &mut hits, area);
         }
+        if self.youtube.is_some() {
+            self.draw_youtube(f, &mut hits, area);
+        }
         if self.picker.is_some() {
             self.draw_picker(f, &mut hits, area);
         }
@@ -181,7 +185,7 @@ impl App {
         f.render_widget(Paragraph::new(brand), brand_r);
 
         // Uniform 1-cell icons so every label starts on the exact same column.
-        let nav_items: [(&str, &str, Option<usize>, bool, Click); 6] = [
+        let nav_items: [(&str, &str, Option<usize>, bool, Click); 7] = [
             (
                 "♪",
                 s.view_library,
@@ -220,6 +224,13 @@ impl App {
                 Click::NavSettings,
             ),
             ("▸", s.set_folder, None, false, Click::NavFolder),
+            (
+                "▶",
+                "YouTube",
+                None,
+                self.youtube.is_some(),
+                Click::NavYoutube,
+            ),
         ];
 
         let w = nav_r.width as usize;
@@ -827,7 +838,11 @@ impl App {
                         Style::new().fg(self.theme.teal),
                     ),
                     Span::styled(
-                        if playing { "• Playing" } else { "• Paused" },
+                        match (playing, self.pb.is_loading()) {
+                            (true, true) => "• Loading…",
+                            (true, false) => "• Playing",
+                            (false, _) => "• Paused",
+                        },
                         Style::new().fg(self.theme.text_muted),
                     ),
                 ]),

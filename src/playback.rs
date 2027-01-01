@@ -91,7 +91,11 @@ impl Playback {
         self.current
     }
     pub fn total(&self) -> Option<Duration> {
-        self.total
+        self.total.or_else(|| self.backend.late_total())
+    }
+    /// The current track is waiting for data.
+    pub fn is_loading(&self) -> bool {
+        self.current.is_some() && self.backend.is_loading()
     }
     pub fn position(&self) -> Duration {
         self.backend.position()
@@ -226,11 +230,13 @@ impl Playback {
 
     /// Auto-advance: call regularly; moves on when the track has finished.
     pub fn tick(&mut self, visible: &[usize], path_of: &dyn Fn(usize) -> PathBuf) -> Option<Step> {
-        if self.current.is_some() && self.backend.is_finished() {
-            Some(self.next(true, visible, path_of))
-        } else {
-            None
+        let id = self.current.filter(|_| self.backend.is_finished())?;
+        if let Some(e) = self.backend.late_error() {
+            // Stop here: with no network, moving on would fail through the whole list.
+            self.stop();
+            return Some(Step::Failed(id, e));
         }
+        Some(self.next(true, visible, path_of))
     }
 
     pub fn stop(&mut self) {
@@ -290,7 +296,7 @@ impl Playback {
     }
 
     pub fn seek_fraction(&mut self, frac: f64) {
-        if let Some(t) = self.total {
+        if let Some(t) = self.total() {
             self.backend.seek(t.mul_f64(frac.clamp(0.0, 1.0)));
         }
     }
@@ -311,6 +317,21 @@ impl Playback {
         self.skip_back.clear();
         self.shuffle_queue.clear();
         self.shuffle_seen.clear();
+    }
+
+    /// Track `id` left the track list: stop it if it plays, and shift the ids after it.
+    pub fn forget(&mut self, id: usize) {
+        if self.current == Some(id) {
+            self.stop();
+        }
+        let shift = |i: usize| if i > id { i - 1 } else { i };
+        self.current = self.current.map(shift);
+        for ids in [&mut self.skip_back, &mut self.shuffle_queue] {
+            ids.retain(|&i| i != id);
+            ids.iter_mut().for_each(|i| *i = shift(*i));
+        }
+        self.shuffle_seen.remove(&id);
+        self.shuffle_seen = self.shuffle_seen.iter().map(|&i| shift(i)).collect();
     }
 
     // ───── internals ─────
@@ -578,6 +599,51 @@ mod tests {
             })
         };
         assert_eq!(p.tick(&ALL, &path_of), Some(Step::Played(1)));
+    }
+
+    #[test]
+    fn a_stream_that_fails_late_stops_with_its_reason() {
+        let mut p = pb(Repeat::All, false);
+        p.start(1, &path_of);
+        p.backend = Box::new(FakeAudio {
+            finished: true,
+            late_error: Some("offline".into()),
+            ..FakeAudio::default()
+        });
+        assert_eq!(
+            p.tick(&ALL, &path_of),
+            Some(Step::Failed(1, "offline".into()))
+        );
+        assert_eq!(p.current(), None);
+        assert_eq!(p.tick(&ALL, &path_of), None);
+    }
+
+    #[test]
+    fn a_length_learned_late_makes_the_gauge_work() {
+        let mut p = pb(Repeat::All, false);
+        p.start(1, &path_of);
+        p.seek_fraction(0.5);
+        assert_eq!(p.position(), Duration::ZERO);
+        p.backend = Box::new(FakeAudio {
+            late_total: Some(Duration::from_secs(200)),
+            ..FakeAudio::default()
+        });
+        p.seek_fraction(0.5);
+        assert_eq!(p.position(), Duration::from_secs(100));
+    }
+
+    #[test]
+    fn forgetting_a_track_shifts_the_ids_after_it() {
+        let mut p = pb(Repeat::All, false);
+        for id in [0, 1, 2, 3] {
+            p.start(id, &path_of);
+        }
+        p.forget(1);
+        assert_eq!(p.current(), Some(2));
+        assert_eq!(p.skip_back, vec![0, 1]);
+        p.forget(2);
+        assert_eq!(p.current(), None);
+        assert_eq!(p.skip_back, vec![0, 1]);
     }
 
     #[test]

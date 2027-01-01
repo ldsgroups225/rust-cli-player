@@ -1,15 +1,15 @@
 # MusicBox
 
-A terminal music player that plays the audio files of one chosen folder, with keyboard and mouse control.
+A terminal music player that plays the audio files of one chosen folder and YouTube tracks, with keyboard and mouse control.
 
 ## Language
 
 **Track**:
-An audio file in the current **Library** folder that can be played.
+An audio file in the current **Library** folder, or a YouTube video the user added, that can be played.
 _Avoid_: Song, file, item
 
 **Library**:
-The set of **Tracks** found in the currently chosen music folder.
+The set of **Tracks** found in the currently chosen music folder, followed by the YouTube **Tracks**, which stay whatever the folder.
 _Avoid_: Playlist, collection
 
 **Favorites**:

@@ -1,6 +1,6 @@
 //! The track list: what is on disk, what is visible, favorites and play history.
 
-use crate::config::HISTORY_LIMIT;
+use crate::{config::HISTORY_LIMIT, youtube};
 use ratatui::widgets::ListState;
 use std::{
     collections::HashSet,
@@ -14,6 +14,20 @@ pub struct Song {
     pub title: String,
     pub ext: String,
     pub path: PathBuf,
+}
+
+impl Song {
+    pub fn youtube(path: PathBuf, title: String) -> Self {
+        Self {
+            title,
+            ext: "YT".into(),
+            path,
+        }
+    }
+
+    pub fn is_youtube(&self) -> bool {
+        youtube::track_id(&self.path).is_some()
+    }
 }
 
 pub fn is_audio(p: &Path) -> bool {
@@ -81,11 +95,39 @@ impl LibraryView {
         self.songs[id].path.clone()
     }
 
-    /// Replace the tracks (a new folder was loaded) and show the whole library.
+    /// Replace the files (a new folder was loaded) and show the whole library.
+    /// YouTube tracks belong to no folder: they stay, after the files.
     pub fn load(&mut self, songs: Vec<Song>) {
-        self.songs = songs;
+        let old = std::mem::replace(&mut self.songs, songs);
+        self.songs.extend(old.into_iter().filter(Song::is_youtube));
         self.view = View::Library;
         self.refilter("");
+    }
+
+    /// Add a YouTube track, unless it is there already. Returns its id.
+    pub fn add_youtube(&mut self, path: PathBuf, title: String) -> usize {
+        let known = self.songs.iter().position(|s| s.path == path);
+        known.unwrap_or_else(|| {
+            self.songs.push(Song::youtube(path, title));
+            self.songs.len() - 1
+        })
+    }
+
+    /// Remove YouTube track `id` from everywhere. Files are never removed.
+    pub fn remove_youtube(&mut self, id: usize, query: &str) -> bool {
+        if !self.songs.get(id).is_some_and(Song::is_youtube) {
+            return false;
+        }
+        let path = self.songs.remove(id).path;
+        self.favorites.remove(&path);
+        self.history.retain(|p| p != &path);
+        let row = self.list_state.selected().unwrap_or(0);
+        self.refilter(query);
+        if !self.visible.is_empty() {
+            self.list_state
+                .select(Some(row.min(self.visible.len() - 1)));
+        }
+        true
     }
 
     /// Recompute `visible` for the current view and search text.
@@ -205,6 +247,29 @@ mod tests {
         let l = lib();
         assert_eq!(l.visible, vec![0, 1, 2]);
         assert_eq!(l.list_state.selected(), Some(0));
+    }
+
+    #[test]
+    fn youtube_tracks_survive_a_folder_change_and_are_not_added_twice() {
+        let mut l = lib();
+        let path = youtube::track_path("dQw4w9WgXcQ").unwrap();
+        assert_eq!(l.add_youtube(path.clone(), "Yt".into()), 3);
+        assert_eq!(l.add_youtube(path, "Yt".into()), 3);
+        l.load(vec![song("other")]);
+        let titles: Vec<&str> = l.songs.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, vec!["other", "Yt"]);
+    }
+
+    #[test]
+    fn only_youtube_tracks_can_be_removed() {
+        let mut l = lib();
+        let id = l.add_youtube(youtube::track_path("dQw4w9WgXcQ").unwrap(), "Yt".into());
+        l.toggle_favorite(id, "");
+        l.record_played(id);
+        assert!(!l.remove_youtube(0, ""));
+        assert!(l.remove_youtube(id, ""));
+        assert_eq!(l.songs.len(), 3);
+        assert!(l.favorites.is_empty() && l.history.is_empty());
     }
 
     #[test]

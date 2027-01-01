@@ -10,6 +10,7 @@ pub enum Cmd {
     History,
     Library,
     Folder,
+    Youtube,
     Clear,
     Help,
 }
@@ -60,6 +61,13 @@ pub const COMMANDS: &[CmdItem] = &[
     },
     CmdItem {
         tag: |s| s.tag_cmd,
+        name: "youtube",
+        desc: |s| s.cmd_youtube,
+        cmd: Cmd::Youtube,
+        color: AMBER,
+    },
+    CmdItem {
+        tag: |s| s.tag_cmd,
         name: "clear",
         desc: |s| s.cmd_clear,
         cmd: Cmd::Clear,
@@ -73,6 +81,12 @@ pub const COMMANDS: &[CmdItem] = &[
         color: TEAL,
     },
 ];
+
+/// What to look up in `/youtube some words`.
+pub fn youtube_terms(query: &str) -> Option<&str> {
+    let (name, terms) = query.strip_prefix('/')?.split_once(' ')?;
+    name.eq_ignore_ascii_case("youtube").then(|| terms.trim())
+}
 
 pub struct CommandPalette {
     pub state: ListState,
@@ -93,6 +107,9 @@ impl CommandPalette {
     /// Commands whose name, or description in the current language, contain the text
     /// after the leading `/`.
     pub fn matching(&self, query: &str, s: &Strings) -> Vec<&'static CmdItem> {
+        if youtube_terms(query).is_some() {
+            return COMMANDS.iter().filter(|c| c.cmd == Cmd::Youtube).collect();
+        }
         let q = query.trim_start_matches('/').to_lowercase();
         COMMANDS
             .iter()
@@ -139,6 +156,15 @@ mod tests {
     fn matches_by_name() {
         let p = CommandPalette::new();
         assert_eq!(names(&p, "/fav", &EN), vec!["favorites"]);
+    }
+
+    #[test]
+    fn youtube_takes_the_words_to_search_for() {
+        let p = CommandPalette::new();
+        assert_eq!(names(&p, "/youtube team paiya", &FR), vec!["youtube"]);
+        assert_eq!(youtube_terms("/youtube team paiya "), Some("team paiya"));
+        assert_eq!(youtube_terms("/youtube"), None);
+        assert_eq!(youtube_terms("/chercher sur youtube"), None);
     }
 
     #[test]

@@ -29,6 +29,7 @@ pub enum Click {
     NavHistory,
     NavSettings,
     NavFolder,
+    NavYoutube,
     HelpKey,
     QuitKey,
     BackToLibrary,
@@ -46,6 +47,7 @@ pub enum HitTarget {
     SettingsRow(usize),
     ListRow(usize),
     EqPresetRow(usize),
+    YoutubeRow(usize),
     PickerRow(usize),
     PickerSelect,
 }
@@ -69,6 +71,11 @@ pub struct HitMap {
     pub eq_presets_modal: Rect,
     pub eq_presets_list: Rect,
     pub eq_presets_offset: usize,
+    /// While the YouTube search is open it takes clicks.
+    pub youtube_open: bool,
+    pub youtube_modal: Rect,
+    pub youtube_list: Rect,
+    pub youtube_offset: usize,
 }
 
 pub fn contains(r: Rect, x: u16, y: u16) -> bool {
@@ -98,6 +105,11 @@ impl HitMap {
             } else {
                 None
             };
+        }
+        if self.youtube_open {
+            return contains(self.youtube_list, x, y).then(|| {
+                HitTarget::YoutubeRow(self.youtube_offset + (y - self.youtube_list.y) as usize)
+            });
         }
         if let Some((_, c)) = self.buttons.iter().find(|(r, _)| contains(*r, x, y)) {
             return Some(HitTarget::Button(*c));
