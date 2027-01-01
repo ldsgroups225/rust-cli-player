@@ -280,6 +280,8 @@ mod tests {
 
         // Exercise discovery with no on-disk preset dirs, no DB overrides, and no
         // CARGO_MANIFEST_DIR fallback — proving standalone embedded operation.
+        // Only changed below when the catalog is embedded.
+        #[cfg_attr(not(has_embedded_auto_eq_db), allow(unused_mut))]
         let mut browser =
             EqPresetBrowser::discover_with(&[], &[], false, std::slice::from_ref(&cache_target));
         assert!(browser.static_presets.len() >= PRESETS.len());
